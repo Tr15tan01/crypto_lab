@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "test:integration": "vitest run --project integration",
     "hash-password": "node scripts/hash-password.mjs",
+    "add-user": "tsx --conditions=react-server scripts/add-user.ts",
     "db:indexes": "tsx --conditions=react-server scripts/ensure-indexes.ts",
     "check": "npm run typecheck && npm run lint && npm run test",
     "db:check": "tsx scripts/db-check.ts",

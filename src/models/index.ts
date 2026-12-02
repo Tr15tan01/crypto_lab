@@ -12,7 +12,10 @@ import type { ObjectId } from "mongodb";
 export interface UserDoc {
   _id: ObjectId;
   email: string;
-  role: "admin";
+  /** "admin" is the env-configured account; "user" accounts are created with `npm run add-user`. */
+  role: "admin" | "user";
+  /** bcrypt hash. Only present for role "user"; the admin's hash lives in ADMIN_PASSWORD_HASH. */
+  passwordHash?: string;
   createdAt: Date;
   lastLoginAt?: Date;
   lastLoginMethod?: "credentials" | "google";

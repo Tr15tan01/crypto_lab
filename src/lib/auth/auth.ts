@@ -11,10 +11,11 @@ import { RATE_LIMITS, clientIp, consumeRateLimit } from "@/lib/security/rate-lim
 import { logger } from "@/lib/logger";
 
 /**
- * Single-administrator authentication.
+ * Authentication.
  *
- * - No registration, no adapter, no user-created accounts. The only identity that can sign in
- *   is the administrator configured in environment variables.
+ * - No self-registration and no adapter. The administrator is configured in environment
+ *   variables; additional users are created by the operator with `npm run add-user` and stored
+ *   in the `users` collection with a bcrypt hash (role "user").
  * - Credentials: email + bcrypt-hashed password from ADMIN_EMAIL / ADMIN_PASSWORD_HASH.
  * - Google (optional): only when GOOGLE_AUTH_ENABLED=true, and only for GOOGLE_ALLOWED_EMAIL.
  *   Whichever method is used, the session belongs to the same administrator record.
@@ -59,6 +60,15 @@ async function upsertAdminUser(method: "credentials" | "google") {
   return user;
 }
 
+// Valid bcrypt hash of a random string; compared against when the email is unknown so that
+// unknown emails take as long as wrong passwords.
+const DUMMY_HASH = "$2b$12$GK1IIR5847I5IxDUCuDIZu4SU3uoL8.udxcPZfCqoRh0s/PRO7Hem";
+
+async function findPasswordUser(email: string) {
+  const { users } = await getCollections();
+  return users.findOne({ email, role: "user", passwordHash: { $exists: true } });
+}
+
 function buildConfig(): NextAuthConfig {
   const env = authEnv();
 
@@ -72,9 +82,10 @@ function buildConfig(): NextAuthConfig {
         if (!parsed.success) return null;
 
         const ip = clientIp(request.headers);
+        const isAdminEmail = safeEqual(parsed.data.email, env.ADMIN_EMAIL);
         const [byIp, byAccount] = await Promise.all([
           consumeRateLimit(RATE_LIMITS.login, ip),
-          consumeRateLimit(RATE_LIMITS.loginAccount, "admin"),
+          consumeRateLimit(RATE_LIMITS.loginAccount, isAdminEmail ? "admin" : `user:${parsed.data.email}`),
         ]);
         if (byIp.unavailable || byAccount.unavailable) {
           // Fail closed: without the limiter, brute-force protection cannot be guaranteed.
@@ -85,17 +96,28 @@ function buildConfig(): NextAuthConfig {
           throw new RateLimitedSignin();
         }
 
-        // Always run bcrypt so a wrong email takes as long as a wrong password.
-        const passwordOk = await bcrypt.compare(parsed.data.password, env.ADMIN_PASSWORD_HASH);
-        const emailOk = safeEqual(parsed.data.email, env.ADMIN_EMAIL);
-        if (!passwordOk || !emailOk) {
+        if (isAdminEmail) {
+          // Always run bcrypt so a wrong email takes as long as a wrong password.
+          const passwordOk = await bcrypt.compare(parsed.data.password, env.ADMIN_PASSWORD_HASH);
+          if (!passwordOk) {
+            logger.warn("auth.login_failed", { ip });
+            return null;
+          }
+          const user = await upsertAdminUser("credentials");
+          logger.info("auth.login_succeeded", { method: "credentials" });
+          return { id: user._id.toString(), email: user.email };
+        }
+
+        const found = await findPasswordUser(parsed.data.email);
+        const passwordOk = await bcrypt.compare(parsed.data.password, found?.passwordHash ?? DUMMY_HASH);
+        if (!found || !passwordOk) {
           logger.warn("auth.login_failed", { ip });
           return null;
         }
-
-        const user = await upsertAdminUser("credentials");
-        logger.info("auth.login_succeeded", { method: "credentials" });
-        return { id: user._id.toString(), email: user.email };
+        const { users } = await getCollections();
+        await users.updateOne({ _id: found._id }, { $set: { lastLoginAt: new Date(), lastLoginMethod: "credentials" } });
+        logger.info("auth.login_succeeded", { method: "credentials", role: "user" });
+        return { id: found._id.toString(), email: found.email };
       },
     }),
   ];

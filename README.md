@@ -83,7 +83,8 @@ Atlas is required (or any replica set): trades are written in **MongoDB multi-do
 
 ## Authentication
 
-- **No registration.** The only account is `ADMIN_EMAIL` + `ADMIN_PASSWORD_HASH` (bcrypt, cost 12). The plaintext password is never stored anywhere.
+- **No self-registration.** The administrator is `ADMIN_EMAIL` + `ADMIN_PASSWORD_HASH` (bcrypt, cost 12). The plaintext password is never stored anywhere.
+- **Add another user (operator only):** `npm run add-user -- someone@example.com` prompts for a password (min 12 chars) and stores only its bcrypt hash in the `users` collection with role `user`. Each user has their own data. To revoke access, delete that user's document from `users`. Google sign-in still maps to the administrator only.
 - **Google sign-in (optional):** set `GOOGLE_AUTH_ENABLED=true`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_ALLOWED_EMAIL`. Only that verified Google address can sign in, and it maps to the same administrator. In Google Cloud Console create an OAuth client (Web) with the redirect URI `https://<your-domain>/api/auth/callback/google` (and `http://localhost:3000/api/auth/callback/google` for local use).
 - Change the password: run `npm run hash-password` again and replace `ADMIN_PASSWORD_HASH`. Changing `ADMIN_EMAIL` invalidates existing sessions.
 

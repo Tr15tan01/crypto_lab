@@ -36,6 +36,8 @@ export async function GET(req: NextRequest) {
   const admin = await users.findOne({ email: authEnv().ADMIN_EMAIL });
   if (!admin) return NextResponse.json({ data: { skipped: "administrator has not signed in yet" } });
   const userId = admin._id.toString();
+  const otherUsers = await users.find({ role: "user" }, { projection: { _id: 1 } }).toArray();
+  const userIds = [userId, ...otherUsers.map((u) => u._id.toString())];
 
   const result: Record<string, unknown> = {};
   const run = async (name: string, fn: () => Promise<unknown>) => {
@@ -53,13 +55,27 @@ export async function GET(req: NextRequest) {
     }
   };
 
-  await run("snapshot", () => maybeCreateScheduledSnapshot(userId));
-  await run("alerts", () => evaluateAlerts(userId, { force: true }));
-  await run("research_evaluation", () => evaluateDueResearch(userId, 20));
-  await run("prediction_evaluation", () => evaluateDuePredictions(userId, 20));
-  await run("prediction_checkpoints", () => evaluateCheckpoints(userId, 30));
+  // Per-user jobs run for every account; one user's failure does not stop the others.
+  const perUser: Array<[string, (id: string) => Promise<unknown>]> = [
+    ["snapshot", (id) => maybeCreateScheduledSnapshot(id)],
+    ["alerts", (id) => evaluateAlerts(id, { force: true })],
+    ["research_evaluation", (id) => evaluateDueResearch(id, 20)],
+    ["prediction_evaluation", (id) => evaluateDuePredictions(id, 20)],
+    ["prediction_checkpoints", (id) => evaluateCheckpoints(id, 30)],
+  ];
+  for (const [name, fn] of perUser) {
+    await run(name, async () => {
+      const out: unknown[] = [];
+      for (const id of userIds) out.push(await fn(id).catch((err) => { logger.error("cron.user_job_failed", { job: name, error: err }); return { error: true }; }));
+      return userIds.length === 1 ? out[0] : out;
+    });
+  }
   await run("model_pick_evaluation", () => evaluateRunPicks(3));
-  await run("trader_sync", () => syncDueTraders(userId, 5));
+  await run("trader_sync", async () => {
+    const out: unknown[] = [];
+    for (const id of userIds) out.push(await syncDueTraders(id, 5).catch((err) => { logger.error("cron.user_job_failed", { job: "trader_sync", error: err }); return { error: true }; }));
+    return userIds.length === 1 ? out[0] : out;
+  });
   // Last: the daily model retrain loads ~100 histories, so it runs after the quick jobs.
   await run("learning", () => trainIfDue(userId));
   return NextResponse.json({ data: result });
